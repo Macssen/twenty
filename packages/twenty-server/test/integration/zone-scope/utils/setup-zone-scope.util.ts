@@ -24,43 +24,54 @@ import { WORKSPACE_MEMBER_DATA_SEED_IDS } from 'src/engine/workspace-manager/dev
 // Must match ZONE_SCOPE_ROLE in the environment the test server boots with.
 export const ZONE_SCOPE_TEST_ROLE_LABEL = 'Zone Scope Seller';
 
-export const ZONE_NORTH = 'NORTE';
-export const ZONE_SOUTH = 'SUR';
+export const ZONE_NEUQUEN = 'NEUQUEN';
+export const ZONE_BAHIA = 'BAHIA_BLANCA_Y_ALREDEDORES';
+
+// Seller A logs in as Jony, seller B as Phil.
+export const SELLER_A_MEMBER_ID = WORKSPACE_MEMBER_DATA_SEED_IDS.JONY;
+export const SELLER_B_MEMBER_ID = WORKSPACE_MEMBER_DATA_SEED_IDS.PHIL;
 
 const ZONE_OPTIONS = [
-  { label: 'Norte', value: ZONE_NORTH, color: 'blue', position: 0 },
-  { label: 'Sur', value: ZONE_SOUTH, color: 'red', position: 1 },
+  { label: 'Neuquén', value: ZONE_NEUQUEN, color: 'blue', position: 0 },
+  { label: 'Bahía Blanca', value: ZONE_BAHIA, color: 'red', position: 1 },
 ];
-
-const SCOPED_OBJECTS = [
-  { nameSingular: 'company', namePlural: 'companies' },
-  { nameSingular: 'person', namePlural: 'people' },
-  { nameSingular: 'opportunity', namePlural: 'opportunities' },
-] as const;
 
 export type ZoneScopeRecords = {
   marker: string;
-  companyNorthId: string;
-  companySouthId: string;
-  companyWithoutZoneId: string;
-  personNorthId: string;
-  personSouthId: string;
-  personNorthWithSouthCompanyId: string;
-  opportunityNorthId: string;
-  opportunitySouthId: string;
-  opportunityNorthWithSouthCompanyId: string;
-  assignmentId: string;
+  // E has a sede in each zone, F only in Neuquén, G only in Bahía.
+  companyEId: string;
+  companyFId: string;
+  companyGId: string;
+  sedeENeuquenId: string;
+  sedeEBahiaId: string;
+  sedeFNeuquenId: string;
+  opportunityENeuquenId: string;
+  opportunityEBahiaId: string;
+  personOfCompanyEId: string;
+  personOfSedeENeuquenId: string;
+  personOfCompanyGId: string;
+  periodoId: string;
+  unlistedRecordId: string;
 };
 
 export type ZoneScopeSetup = {
   roleId: string;
-  originalMemberRoleId: string;
+  originalRoleIdByMemberId: Record<string, string>;
   zoneFieldIds: string[];
-  assignmentObjectId: string;
+  customObjectIds: string[];
   records: ZoneScopeRecords;
 };
 
-const createMany = async (
+export type ZoneScopeAssignmentInput = {
+  vendedorId: string;
+  empresaId?: string;
+  zonas?: string[];
+  exclusiva?: boolean;
+  vigenteDesde?: string;
+  vigenteHasta?: string;
+};
+
+export const createRecords = async (
   nameSingular: string,
   namePlural: string,
   data: Record<string, unknown>[],
@@ -81,6 +92,93 @@ const createMany = async (
   }
 };
 
+const destroyRecords = async (
+  nameSingular: string,
+  namePlural: string,
+  filter: Record<string, unknown>,
+) => {
+  await makeGraphqlAPIRequest(
+    destroyManyOperationFactory({
+      objectMetadataSingularName: nameSingular,
+      objectMetadataPluralName: namePlural,
+      gqlFields: 'id',
+      filter,
+    }),
+  );
+};
+
+// Replaces every commercial assignment of the workspace, as the admin.
+export const setAssignments = async (
+  assignments: ZoneScopeAssignmentInput[],
+): Promise<void> => {
+  await destroyRecords('asignacionComercial', 'asignacionesComerciales', {
+    id: { is: 'NOT_NULL' },
+  });
+
+  if (assignments.length === 0) {
+    return;
+  }
+
+  await createRecords(
+    'asignacionComercial',
+    'asignacionesComerciales',
+    assignments.map((assignment, index) => ({
+      name: `assignment ${index}`,
+      exclusiva: false,
+      ...assignment,
+    })),
+  );
+};
+
+const createZoneField = async (objectMetadataId: string) => {
+  const { data } = await createOneFieldMetadata({
+    expectToFail: false,
+    input: {
+      objectMetadataId,
+      name: 'zona',
+      label: 'Zona',
+      type: FieldMetadataType.SELECT,
+      options: ZONE_OPTIONS,
+      isLabelSyncedWithName: false,
+    },
+    gqlFields: 'id',
+  });
+
+  return data.createOneField.id as string;
+};
+
+const createField = async (input: Record<string, unknown>) => {
+  await createOneFieldMetadata({
+    expectToFail: false,
+    input: { isLabelSyncedWithName: false, ...input } as never,
+    gqlFields: 'id',
+  });
+};
+
+const createObject = async (
+  nameSingular: string,
+  namePlural: string,
+  labelSingular: string,
+  labelPlural: string,
+) => {
+  const { data } = await createOneObjectMetadata({
+    expectToFail: false,
+    input: {
+      nameSingular,
+      namePlural,
+      labelSingular,
+      labelPlural,
+      icon: 'IconMap',
+      isLabelSyncedWithName: false,
+    },
+    gqlFields: 'id',
+  });
+
+  return data.createOneObject.id as string;
+};
+
+// Mirrors the EDEL data model: zona on company and opportunity, a sede object
+// with its own zona and contacts, and the asignacionComercial object.
 export const setupZoneScope = async (): Promise<ZoneScopeSetup> => {
   const { objects } = await findManyObjectMetadata({
     expectToFail: false,
@@ -88,82 +186,202 @@ export const setupZoneScope = async (): Promise<ZoneScopeSetup> => {
     gqlFields: 'id nameSingular',
   });
 
-  const objectIdByName = Object.fromEntries(
+  const objectIdByName: Record<string, string> = Object.fromEntries(
     objects.map((object) => [object.nameSingular, object.id]),
   );
 
-  const zoneFieldIds: string[] = [];
+  const zoneFieldIds = [
+    await createZoneField(objectIdByName.company),
+    await createZoneField(objectIdByName.opportunity),
+  ];
 
-  for (const { nameSingular } of SCOPED_OBJECTS) {
-    const { data } = await createOneFieldMetadata({
-      expectToFail: false,
-      input: {
-        objectMetadataId: objectIdByName[nameSingular],
-        name: 'zona',
-        label: 'Zona',
-        type: FieldMetadataType.SELECT,
-        options: ZONE_OPTIONS,
-        isLabelSyncedWithName: false,
-      },
-      gqlFields: 'id',
-    });
+  const sedeObjectId = await createObject('sede', 'sedes', 'Sede', 'Sedes');
 
-    zoneFieldIds.push(data.createOneField.id);
-  }
-
-  const { data: objectData } = await createOneObjectMetadata({
-    expectToFail: false,
-    input: {
-      nameSingular: 'asignacionZona',
-      namePlural: 'asignacionesZona',
-      labelSingular: 'Asignación de zona',
-      labelPlural: 'Asignaciones de zona',
-      icon: 'IconMap',
-      isLabelSyncedWithName: false,
+  await createZoneField(sedeObjectId);
+  await createField({
+    objectMetadataId: sedeObjectId,
+    name: 'empresa',
+    label: 'Empresa',
+    type: FieldMetadataType.RELATION,
+    relationCreationPayload: {
+      targetObjectMetadataId: objectIdByName.company,
+      targetFieldLabel: 'Sedes',
+      targetFieldIcon: 'IconBuilding',
+      type: RelationType.MANY_TO_ONE,
     },
-    gqlFields: 'id',
+  });
+  await createField({
+    objectMetadataId: sedeObjectId,
+    name: 'contactos',
+    label: 'Contactos',
+    type: FieldMetadataType.RELATION,
+    relationCreationPayload: {
+      targetObjectMetadataId: objectIdByName.person,
+      targetFieldLabel: 'Sede',
+      targetFieldIcon: 'IconBuilding',
+      type: RelationType.ONE_TO_MANY,
+    },
   });
 
-  const assignmentObjectId = objectData.createOneObject.id;
+  const assignmentObjectId = await createObject(
+    'asignacionComercial',
+    'asignacionesComerciales',
+    'Asignación comercial',
+    'Asignaciones comerciales',
+  );
 
-  await createOneFieldMetadata({
-    expectToFail: false,
-    input: {
-      objectMetadataId: assignmentObjectId,
-      name: 'zonas',
-      label: 'Zonas',
-      type: FieldMetadataType.MULTI_SELECT,
-      options: ZONE_OPTIONS,
-      isLabelSyncedWithName: false,
+  await createField({
+    objectMetadataId: assignmentObjectId,
+    name: 'vendedor',
+    label: 'Vendedor',
+    type: FieldMetadataType.RELATION,
+    relationCreationPayload: {
+      targetObjectMetadataId: objectIdByName.workspaceMember,
+      targetFieldLabel: 'Asignaciones comerciales',
+      targetFieldIcon: 'IconMap',
+      type: RelationType.MANY_TO_ONE,
     },
-    gqlFields: 'id',
+  });
+  await createField({
+    objectMetadataId: assignmentObjectId,
+    name: 'empresa',
+    label: 'Empresa',
+    type: FieldMetadataType.RELATION,
+    relationCreationPayload: {
+      targetObjectMetadataId: objectIdByName.company,
+      targetFieldLabel: 'Asignaciones comerciales',
+      targetFieldIcon: 'IconMap',
+      type: RelationType.MANY_TO_ONE,
+    },
+  });
+  await createField({
+    objectMetadataId: assignmentObjectId,
+    name: 'zonas',
+    label: 'Zonas',
+    type: FieldMetadataType.MULTI_SELECT,
+    options: ZONE_OPTIONS,
+  });
+  await createField({
+    objectMetadataId: assignmentObjectId,
+    name: 'exclusiva',
+    label: 'Exclusiva',
+    type: FieldMetadataType.BOOLEAN,
+    defaultValue: false,
+  });
+  await createField({
+    objectMetadataId: assignmentObjectId,
+    name: 'vigenteDesde',
+    label: 'Vigente desde',
+    type: FieldMetadataType.DATE,
+  });
+  await createField({
+    objectMetadataId: assignmentObjectId,
+    name: 'vigenteHasta',
+    label: 'Vigente hasta',
+    type: FieldMetadataType.DATE,
   });
 
-  await createOneFieldMetadata({
-    expectToFail: false,
-    input: {
-      objectMetadataId: assignmentObjectId,
-      name: 'vendedor',
-      label: 'Vendedor',
+  const relation = async (
+    objectMetadataId: string,
+    name: string,
+    label: string,
+    targetObjectMetadataId: string,
+    targetFieldLabel: string,
+  ) =>
+    createField({
+      objectMetadataId,
+      name,
+      label,
       type: FieldMetadataType.RELATION,
-      isLabelSyncedWithName: false,
       relationCreationPayload: {
-        targetObjectMetadataId: objectIdByName.workspaceMember,
-        targetFieldLabel: 'Asignaciones de zona',
-        targetFieldIcon: 'IconMap',
+        targetObjectMetadataId,
+        targetFieldLabel,
+        targetFieldIcon: 'IconList',
         type: RelationType.MANY_TO_ONE,
       },
-    },
-    gqlFields: 'id',
-  });
+    });
+
+  const minutaObjectId = await createObject(
+    'minuta',
+    'minutas',
+    'Minuta',
+    'Minutas',
+  );
+
+  await relation(
+    minutaObjectId,
+    'vendedor',
+    'Vendedor',
+    objectIdByName.workspaceMember,
+    'Minutas',
+  );
+
+  const periodoObjectId = await createObject(
+    'periodo',
+    'periodos',
+    'Periodo',
+    'Periodos',
+  );
+  const objetivoObjectId = await createObject(
+    'objetivo',
+    'objetivos',
+    'Objetivo',
+    'Objetivos',
+  );
+
+  await relation(
+    objetivoObjectId,
+    'vendedor',
+    'Vendedor',
+    objectIdByName.workspaceMember,
+    'Objetivos',
+  );
+  await relation(
+    objetivoObjectId,
+    'periodo',
+    'Periodo',
+    periodoObjectId,
+    'Objetivos',
+  );
+
+  const ventaObjectId = await createObject(
+    'ventaMercurio',
+    'ventasMercurio',
+    'Venta Mercurio',
+    'Ventas Mercurio',
+  );
+
+  await relation(
+    ventaObjectId,
+    'empresa',
+    'Empresa',
+    objectIdByName.company,
+    'Ventas Mercurio',
+  );
+  await relation(
+    ventaObjectId,
+    'oportunidad',
+    'Oportunidad',
+    objectIdByName.opportunity,
+    'Ventas Mercurio',
+  );
+
+  // Stands for any object nobody added to the zone scope config.
+  const unlistedObjectId = await createObject(
+    'objetoSinConfigurar',
+    'objetosSinConfigurar',
+    'Objeto sin configurar',
+    'Objetos sin configurar',
+  );
 
   const memberRole = await findOneRoleByLabel({ label: 'Member' });
+  const guestRole = await findOneRoleByLabel({ label: 'Guest' });
 
   const { data: roleData } = await createOneRole({
     expectToFail: false,
     input: {
       label: ZONE_SCOPE_TEST_ROLE_LABEL,
-      description: 'Seller restricted to assigned zones',
+      description: 'Seller restricted to its commercial assignments',
       icon: 'IconMap',
       canUpdateAllSettings: false,
       canAccessAllTools: true,
@@ -179,142 +397,143 @@ export const setupZoneScope = async (): Promise<ZoneScopeSetup> => {
 
   const roleId = roleData.createOneRole.id;
 
-  await updateWorkspaceMemberRole({
-    input: { roleId, workspaceMemberId: WORKSPACE_MEMBER_DATA_SEED_IDS.JONY },
-    expectToFail: false,
-  });
+  for (const workspaceMemberId of [SELLER_A_MEMBER_ID, SELLER_B_MEMBER_ID]) {
+    await updateWorkspaceMemberRole({
+      input: { roleId, workspaceMemberId },
+      expectToFail: false,
+    });
+  }
 
   const marker = `ZoneScope${randomUUID().slice(0, 8)}`;
   const records: ZoneScopeRecords = {
     marker,
-    companyNorthId: randomUUID(),
-    companySouthId: randomUUID(),
-    companyWithoutZoneId: randomUUID(),
-    personNorthId: randomUUID(),
-    personSouthId: randomUUID(),
-    personNorthWithSouthCompanyId: randomUUID(),
-    opportunityNorthId: randomUUID(),
-    opportunitySouthId: randomUUID(),
-    opportunityNorthWithSouthCompanyId: randomUUID(),
-    assignmentId: randomUUID(),
+    companyEId: randomUUID(),
+    companyFId: randomUUID(),
+    companyGId: randomUUID(),
+    sedeENeuquenId: randomUUID(),
+    sedeEBahiaId: randomUUID(),
+    sedeFNeuquenId: randomUUID(),
+    opportunityENeuquenId: randomUUID(),
+    opportunityEBahiaId: randomUUID(),
+    personOfCompanyEId: randomUUID(),
+    personOfSedeENeuquenId: randomUUID(),
+    personOfCompanyGId: randomUUID(),
+    periodoId: randomUUID(),
+    unlistedRecordId: randomUUID(),
   };
 
-  await createMany('company', 'companies', [
-    { id: records.companyNorthId, name: `${marker} North`, zona: ZONE_NORTH },
-    { id: records.companySouthId, name: `${marker} South`, zona: ZONE_SOUTH },
-    { id: records.companyWithoutZoneId, name: `${marker} Nowhere` },
+  await createRecords('company', 'companies', [
+    { id: records.companyEId, name: `${marker} E`, zona: ZONE_BAHIA },
+    { id: records.companyFId, name: `${marker} F`, zona: ZONE_NEUQUEN },
+    { id: records.companyGId, name: `${marker} G`, zona: ZONE_BAHIA },
   ]);
 
-  await createMany('person', 'people', [
+  await createRecords('sede', 'sedes', [
     {
-      id: records.personNorthId,
-      name: { firstName: marker, lastName: 'North' },
-      zona: ZONE_NORTH,
-      companyId: records.companyNorthId,
+      id: records.sedeENeuquenId,
+      name: `${marker} E Neuquén`,
+      zona: ZONE_NEUQUEN,
+      empresaId: records.companyEId,
     },
     {
-      id: records.personSouthId,
-      name: { firstName: marker, lastName: 'South' },
-      zona: ZONE_SOUTH,
-      companyId: records.companySouthId,
+      id: records.sedeEBahiaId,
+      name: `${marker} E Bahía`,
+      zona: ZONE_BAHIA,
+      empresaId: records.companyEId,
     },
     {
-      id: records.personNorthWithSouthCompanyId,
-      name: { firstName: marker, lastName: 'NorthOfSouth' },
-      zona: ZONE_NORTH,
-      companyId: records.companySouthId,
+      id: records.sedeFNeuquenId,
+      name: `${marker} F Neuquén`,
+      zona: ZONE_NEUQUEN,
+      empresaId: records.companyFId,
     },
   ]);
 
-  await createMany('opportunity', 'opportunities', [
+  await createRecords('opportunity', 'opportunities', [
     {
-      id: records.opportunityNorthId,
-      name: `${marker} North deal`,
-      zona: ZONE_NORTH,
-      companyId: records.companyNorthId,
+      id: records.opportunityENeuquenId,
+      name: `${marker} E Neuquén deal`,
+      zona: ZONE_NEUQUEN,
+      companyId: records.companyEId,
       amount: { amountMicros: 1_000_000_000, currencyCode: 'USD' },
     },
     {
-      id: records.opportunitySouthId,
-      name: `${marker} South deal`,
-      zona: ZONE_SOUTH,
-      companyId: records.companySouthId,
+      id: records.opportunityEBahiaId,
+      name: `${marker} E Bahía deal`,
+      zona: ZONE_BAHIA,
+      companyId: records.companyEId,
       amount: { amountMicros: 7_000_000_000, currencyCode: 'USD' },
-    },
-    {
-      id: records.opportunityNorthWithSouthCompanyId,
-      name: `${marker} North deal of South`,
-      zona: ZONE_NORTH,
-      companyId: records.companySouthId,
     },
   ]);
 
-  await createMany('asignacionZona', 'asignacionesZona', [
+  await createRecords('person', 'people', [
     {
-      id: records.assignmentId,
-      name: `${marker} Jony`,
-      zonas: [ZONE_NORTH],
-      vendedorId: WORKSPACE_MEMBER_DATA_SEED_IDS.JONY,
+      id: records.personOfCompanyEId,
+      name: { firstName: marker, lastName: 'OfE' },
+      companyId: records.companyEId,
     },
+    {
+      id: records.personOfSedeENeuquenId,
+      name: { firstName: marker, lastName: 'OfSedeENeuquen' },
+      sedeId: records.sedeENeuquenId,
+    },
+    {
+      id: records.personOfCompanyGId,
+      name: { firstName: marker, lastName: 'OfG' },
+      companyId: records.companyGId,
+    },
+  ]);
+
+  await createRecords('periodo', 'periodos', [
+    { id: records.periodoId, name: `${marker} 2026-12` },
+  ]);
+
+  await createRecords('objetoSinConfigurar', 'objetosSinConfigurar', [
+    { id: records.unlistedRecordId, name: `${marker} unlisted` },
   ]);
 
   return {
     roleId,
-    originalMemberRoleId: memberRole.id,
+    originalRoleIdByMemberId: {
+      [SELLER_A_MEMBER_ID]: memberRole.id,
+      [SELLER_B_MEMBER_ID]: guestRole.id,
+    },
     zoneFieldIds,
-    assignmentObjectId,
+    // Dropped in this order: dependents first.
+    customObjectIds: [
+      unlistedObjectId,
+      ventaObjectId,
+      objetivoObjectId,
+      periodoObjectId,
+      minutaObjectId,
+      assignmentObjectId,
+      sedeObjectId,
+    ],
     records,
   };
 };
 
-const destroyByIds = async (
-  nameSingular: string,
-  namePlural: string,
-  ids: string[],
-) => {
-  await makeGraphqlAPIRequest(
-    destroyManyOperationFactory({
-      objectMetadataSingularName: nameSingular,
-      objectMetadataPluralName: namePlural,
-      gqlFields: 'id',
-      filter: { id: { in: ids } },
-    }),
-  );
-};
-
 export const cleanupZoneScope = async (
   setup: Partial<ZoneScopeSetup> = {},
-  extraIdsByObject: Record<string, string[]> = {},
 ): Promise<void> => {
   const { records } = setup;
 
   if (isDefined(records)) {
-    await destroyByIds('opportunity', 'opportunities', [
-      records.opportunityNorthId,
-      records.opportunitySouthId,
-      records.opportunityNorthWithSouthCompanyId,
-      ...(extraIdsByObject.opportunity ?? []),
-    ]);
-    await destroyByIds('person', 'people', [
-      records.personNorthId,
-      records.personSouthId,
-      records.personNorthWithSouthCompanyId,
-      ...(extraIdsByObject.person ?? []),
-    ]);
-    await destroyByIds('company', 'companies', [
-      records.companyNorthId,
-      records.companySouthId,
-      records.companyWithoutZoneId,
-      ...(extraIdsByObject.company ?? []),
-    ]);
+    const markerFilter = { name: { like: `${records.marker}%` } };
+
+    await destroyRecords('opportunity', 'opportunities', markerFilter);
+    await destroyRecords('person', 'people', {
+      name: { firstName: { like: `${records.marker}%` } },
+    });
+    await destroyRecords('sede', 'sedes', markerFilter);
+    await destroyRecords('company', 'companies', markerFilter);
   }
 
-  if (isDefined(setup.originalMemberRoleId)) {
+  for (const [workspaceMemberId, roleId] of Object.entries(
+    setup.originalRoleIdByMemberId ?? {},
+  )) {
     await updateWorkspaceMemberRole({
-      input: {
-        roleId: setup.originalMemberRoleId,
-        workspaceMemberId: WORKSPACE_MEMBER_DATA_SEED_IDS.JONY,
-      },
+      input: { roleId, workspaceMemberId },
       expectToFail: false,
     });
   }
@@ -323,16 +542,11 @@ export const cleanupZoneScope = async (
     await deleteOneRole({ input: { idToDelete: setup.roleId } });
   }
 
-  if (isDefined(setup.assignmentObjectId)) {
+  for (const objectId of setup.customObjectIds ?? []) {
     await updateOneObjectMetadata({
-      input: {
-        idToUpdate: setup.assignmentObjectId,
-        updatePayload: { isActive: false },
-      },
+      input: { idToUpdate: objectId, updatePayload: { isActive: false } },
     });
-    await deleteOneObjectMetadata({
-      input: { idToDelete: setup.assignmentObjectId },
-    });
+    await deleteOneObjectMetadata({ input: { idToDelete: objectId } });
   }
 
   for (const fieldId of setup.zoneFieldIds ?? []) {

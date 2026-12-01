@@ -33,7 +33,7 @@ import { validateRLSPredicatesForRecords } from 'src/engine/twenty-orm/utils/val
 import { applyZoneScope } from 'src/engine/twenty-orm/zone-scope/apply-zone-scope.util';
 import {
   enforceZoneScopeOnInsert,
-  enforceZoneScopeOnUpdate,
+  enforceZoneScopeOnMutation,
 } from 'src/engine/twenty-orm/zone-scope/enforce-zone-scope-on-write.util';
 import {
   TwentyOrmException,
@@ -933,6 +933,7 @@ export class WorkspaceRepository<TEntity extends ObjectLiteral = ObjectRecord> {
       executor: this.options.executor,
       flatObjectMetadata: this.options.flatObjectMetadata,
       records: recordsToInsert,
+      formatRecord: (record) => this.formatWriteData(record),
     });
 
     const { columnNames, rows, parameters, insertedColumns, formattedRecords } =
@@ -1038,11 +1039,17 @@ export class WorkspaceRepository<TEntity extends ObjectLiteral = ObjectRecord> {
       dataByInputIndex = enriched.entities as Partial<ObjectRecord>[];
     }
 
-    await enforceZoneScopeOnUpdate({
+    await enforceZoneScopeOnMutation({
       context: this.options,
       executor: this.options.executor,
       flatObjectMetadata: this.options.flatObjectMetadata,
-      updates: dataByInputIndex,
+      kind: 'update',
+      rowsAfter: rawBeforeByInputIndex.flatMap((rawBefore, index) =>
+        rawBefore.map((record) => ({
+          ...record,
+          ...this.formatWriteData(dataByInputIndex[index]),
+        })),
+      ),
     });
 
     for (const [index, input] of inputs.entries()) {
@@ -1296,13 +1303,6 @@ export class WorkspaceRepository<TEntity extends ObjectLiteral = ObjectRecord> {
       }
     }
 
-    await enforceZoneScopeOnUpdate({
-      context: this.options,
-      executor: this.options.executor,
-      flatObjectMetadata: this.options.flatObjectMetadata,
-      updates: kind === 'update' ? [dataToWrite] : [],
-    });
-
     let setColumns: Record<string, unknown> | undefined;
 
     if (kind === 'update' && isDefined(dataToWrite)) {
@@ -1310,6 +1310,14 @@ export class WorkspaceRepository<TEntity extends ObjectLiteral = ObjectRecord> {
 
       setColumns = columns;
     }
+
+    await enforceZoneScopeOnMutation({
+      context: this.options,
+      executor: this.options.executor,
+      flatObjectMetadata: this.options.flatObjectMetadata,
+      kind,
+      rowsAfter: recordsBefore.map((record) => ({ ...record, ...setColumns })),
+    });
 
     this.validateWriteIsPermitted({
       operationType: kind,

@@ -6,8 +6,8 @@ import { createOneOperationFactory } from 'test/integration/graphql/utils/create
 import { deleteOneOperationFactory } from 'test/integration/graphql/utils/delete-one-operation-factory.util';
 import { destroyOneOperationFactory } from 'test/integration/graphql/utils/destroy-one-operation-factory.util';
 import { findManyOperationFactory } from 'test/integration/graphql/utils/find-many-operation-factory.util';
-import { generateApiKeyToken } from 'test/integration/graphql/utils/generate-api-key-token.util';
 import { findOneOperationFactory } from 'test/integration/graphql/utils/find-one-operation-factory.util';
+import { generateApiKeyToken } from 'test/integration/graphql/utils/generate-api-key-token.util';
 import { groupByOperationFactory } from 'test/integration/graphql/utils/group-by-operation-factory.util';
 import { makeGraphqlAPIRequest } from 'test/integration/graphql/utils/make-graphql-api-request.util';
 import { search } from 'test/integration/graphql/utils/search.util';
@@ -15,42 +15,52 @@ import { updateManyOperationFactory } from 'test/integration/graphql/utils/updat
 import { updateOneOperationFactory } from 'test/integration/graphql/utils/update-one-operation-factory.util';
 import { makeMetadataAPIRequest } from 'test/integration/metadata/suites/utils/make-metadata-api-request.util';
 import { makeRestAPIRequest } from 'test/integration/rest/utils/make-rest-api-request.util';
-import { waitForAllJobsToFinish } from 'test/integration/utils/wait-for-all-jobs-to-finish.util';
 import {
-  ZONE_NORTH,
-  ZONE_SOUTH,
+  SELLER_A_MEMBER_ID,
+  SELLER_B_MEMBER_ID,
+  ZONE_BAHIA,
+  ZONE_NEUQUEN,
   type ZoneScopeSetup,
   cleanupZoneScope,
+  setAssignments,
   setupZoneScope,
 } from 'test/integration/zone-scope/utils/setup-zone-scope.util';
 import { randomUUID } from 'crypto';
 import { isDefined } from 'twenty-shared/utils';
 
-const SELLER_TOKEN = () => APPLE_JONY_MEMBER_ACCESS_TOKEN;
+// Creating and dropping the EDEL data model runs many workspace migrations.
+const METADATA_HOOK_TIMEOUT_MS = 180_000;
+
+const SELLER_A_TOKEN = () => APPLE_JONY_MEMBER_ACCESS_TOKEN;
+const SELLER_B_TOKEN = () => APPLE_PHIL_GUEST_ACCESS_TOKEN;
 const ADMIN_TOKEN = () => APPLE_JANE_ADMIN_ACCESS_TOKEN;
 
 type Edge = { node: { id: string } };
 
-const edgeIds = (edges: Edge[] | undefined): string[] =>
-  (edges ?? []).map((edge) => edge.node.id).sort();
+type Visible = {
+  companies: string[];
+  sedes: string[];
+  opportunities: string[];
+  people: string[];
+};
 
 const sorted = (ids: string[]) => [...ids].sort();
 
+const edgeIds = (edges: Edge[] | undefined): string[] =>
+  sorted((edges ?? []).map((edge) => edge.node.id));
+
+const isoDate = (offsetDays: number) =>
+  new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
+
 describe('zone scope (Macssen fork)', () => {
   let setup: ZoneScopeSetup;
-  const createdCompanyIds: string[] = [];
 
-  const findIds = async ({
-    nameSingular,
-    namePlural,
-    ids,
-    token,
-  }: {
-    nameSingular: string;
-    namePlural: string;
-    ids: string[];
-    token: string;
-  }) => {
+  const findIds = async (
+    nameSingular: string,
+    namePlural: string,
+    ids: string[],
+    token: string,
+  ) => {
     const response = await makeGraphqlAPIRequest(
       findManyOperationFactory({
         objectMetadataSingularName: nameSingular,
@@ -66,423 +76,1008 @@ describe('zone scope (Macssen fork)', () => {
     return edgeIds(response.body.data[namePlural].edges);
   };
 
-  const allCompanyIds = () => [
-    setup.records.companyNorthId,
-    setup.records.companySouthId,
-    setup.records.companyWithoutZoneId,
-  ];
+  const visibleTo = async (token: string): Promise<Visible> => {
+    const records = setup.records;
 
-  const findCompanyAsAdmin = async (id: string, gqlFields: string) => {
+    return {
+      companies: await findIds(
+        'company',
+        'companies',
+        [records.companyEId, records.companyFId, records.companyGId],
+        token,
+      ),
+      sedes: await findIds(
+        'sede',
+        'sedes',
+        [records.sedeENeuquenId, records.sedeEBahiaId, records.sedeFNeuquenId],
+        token,
+      ),
+      opportunities: await findIds(
+        'opportunity',
+        'opportunities',
+        [records.opportunityENeuquenId, records.opportunityEBahiaId],
+        token,
+      ),
+      people: await findIds(
+        'person',
+        'people',
+        [
+          records.personOfCompanyEId,
+          records.personOfSedeENeuquenId,
+          records.personOfCompanyGId,
+        ],
+        token,
+      ),
+    };
+  };
+
+  const expectVisible = async (token: string, expected: Partial<Visible>) => {
+    const empty: Visible = {
+      companies: [],
+      sedes: [],
+      opportunities: [],
+      people: [],
+    };
+    const normalized = Object.fromEntries(
+      Object.entries({ ...empty, ...expected }).map(([key, ids]) => [
+        key,
+        sorted(ids),
+      ]),
+    );
+
+    expect(await visibleTo(token)).toEqual(normalized);
+  };
+
+  const findAsAdmin = async (
+    nameSingular: string,
+    id: string,
+    gqlFields: string,
+  ) => {
     const response = await makeGraphqlAPIRequest(
       findOneOperationFactory({
-        objectMetadataSingularName: 'company',
+        objectMetadataSingularName: nameSingular,
         gqlFields,
         filter: { id: { eq: id } },
       }),
       ADMIN_TOKEN(),
     );
 
-    return response.body.data?.company;
+    return response.body.data?.[nameSingular];
+  };
+
+  const createAs = async (
+    token: string,
+    nameSingular: string,
+    data: Record<string, unknown>,
+    gqlFields = 'id',
+  ) =>
+    makeGraphqlAPIRequest(
+      createOneOperationFactory({
+        objectMetadataSingularName: nameSingular,
+        gqlFields,
+        data,
+      }),
+      token,
+    );
+
+  const createdIds: { nameSingular: string; id: string }[] = [];
+
+  const rememberCreated = (nameSingular: string, id: string | undefined) => {
+    if (isDefined(id)) {
+      createdIds.push({ nameSingular, id });
+    }
   };
 
   beforeAll(async () => {
     setup = await setupZoneScope();
-  });
+  }, METADATA_HOOK_TIMEOUT_MS);
 
   afterAll(async () => {
-    await cleanupZoneScope(setup, { company: createdCompanyIds });
-  });
-
-  describe('reads', () => {
-    it('lists only companies of the seller zone', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'company',
-          namePlural: 'companies',
-          ids: allCompanyIds(),
-          token: SELLER_TOKEN(),
-        }),
-      ).toEqual([setup.records.companyNorthId]);
-    });
-
-    it('lists only people of the seller zone', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'person',
-          namePlural: 'people',
-          ids: [
-            setup.records.personNorthId,
-            setup.records.personSouthId,
-            setup.records.personNorthWithSouthCompanyId,
-          ],
-          token: SELLER_TOKEN(),
-        }),
-      ).toEqual(
-        sorted([
-          setup.records.personNorthId,
-          setup.records.personNorthWithSouthCompanyId,
-        ]),
-      );
-    });
-
-    it('lists only opportunities of the seller zone', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'opportunity',
-          namePlural: 'opportunities',
-          ids: [
-            setup.records.opportunityNorthId,
-            setup.records.opportunitySouthId,
-            setup.records.opportunityNorthWithSouthCompanyId,
-          ],
-          token: SELLER_TOKEN(),
-        }),
-      ).toEqual(
-        sorted([
-          setup.records.opportunityNorthId,
-          setup.records.opportunityNorthWithSouthCompanyId,
-        ]),
-      );
-    });
-
-    it('lets the admin see every zone', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'company',
-          namePlural: 'companies',
-          ids: allCompanyIds(),
-          token: ADMIN_TOKEN(),
-        }),
-      ).toEqual(sorted(allCompanyIds()));
-    });
-
-    it('returns nothing for findOne on a record of another zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        findOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id name',
-          filter: { id: { eq: setup.records.companySouthId } },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.data?.company ?? null).toBeNull();
-    });
-
-    it('counts only records of the seller zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        {
-          query: gql`
-            query ZoneScopeCount($filter: CompanyFilterInput) {
-              companies(filter: $filter) {
-                totalCount
-              }
-            }
-          `,
-          variables: { filter: { id: { in: allCompanyIds() } } },
-        },
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      expect(response.body.data.companies.totalCount).toBe(1);
-    });
-
-    it('aggregates only records of the seller zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        {
-          query: gql`
-            query ZoneScopeSum($filter: OpportunityFilterInput) {
-              opportunities(filter: $filter) {
-                totalCount
-                sumAmountAmountMicros
-              }
-            }
-          `,
-          variables: {
-            filter: { name: { like: `${setup.records.marker}%` } },
-          },
-        },
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      expect(response.body.data.opportunities.totalCount).toBe(2);
-      expect(response.body.data.opportunities.sumAmountAmountMicros).toBe(
-        1_000_000_000,
-      );
-    });
-
-    it('groups only records of the seller zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        groupByOperationFactory({
-          objectMetadataSingularName: 'company',
-          objectMetadataPluralName: 'companies',
-          groupBy: [{ zona: true }],
-          filter: { id: { in: allCompanyIds() } },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-
-      const groups = response.body.data.companiesGroupBy as {
-        groupByDimensionValues: string[];
-        totalCount: number;
-      }[];
-
-      expect(groups).toEqual([
-        expect.objectContaining({
-          groupByDimensionValues: [ZONE_NORTH],
-          totalCount: 1,
-        }),
-      ]);
-    });
-
-    it('searches only records of the seller zone', async () => {
-      const { data } = await search({
-        searchInput: setup.records.marker,
-        limit: 50,
-        includedObjectNameSingulars: ['company', 'person', 'opportunity'],
-        accessToken: SELLER_TOKEN(),
-      });
-
-      const foundIds = sorted(
-        data.search.edges.map(
-          (edge: { node: { recordId: string } }) => edge.node.recordId,
-        ),
-      );
-
-      expect(foundIds).toEqual(
-        sorted([
-          setup.records.companyNorthId,
-          setup.records.personNorthId,
-          setup.records.personNorthWithSouthCompanyId,
-          setup.records.opportunityNorthId,
-          setup.records.opportunityNorthWithSouthCompanyId,
-        ]),
-      );
-    });
-
-    it('hides a related company of another zone in nested reads', async () => {
-      const response = await makeGraphqlAPIRequest(
-        findOneOperationFactory({
-          objectMetadataSingularName: 'person',
-          gqlFields: 'id company { id name }',
-          filter: { id: { eq: setup.records.personNorthWithSouthCompanyId } },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      expect(response.body.data.person.company ?? null).toBeNull();
-    });
-
-    it('lists only same-zone records in a to-many relation', async () => {
-      const response = await makeGraphqlAPIRequest(
-        findOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields:
-            'id people { edges { node { id } } } opportunities { edges { node { id } } }',
-          filter: { id: { eq: setup.records.companyNorthId } },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      expect(edgeIds(response.body.data.company.people.edges)).toEqual([
-        setup.records.personNorthId,
-      ]);
-      expect(edgeIds(response.body.data.company.opportunities.edges)).toEqual([
-        setup.records.opportunityNorthId,
-      ]);
-    });
-
-    it('does not match a relation filter on a company of another zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        findManyOperationFactory({
-          objectMetadataSingularName: 'person',
-          objectMetadataPluralName: 'people',
-          gqlFields: 'id',
-          filter: {
-            company: { name: { like: `${setup.records.marker} South` } },
-          },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      expect(response.body.data.people.edges).toHaveLength(0);
-    });
-
-    it('lists only same-zone records through REST', async () => {
-      const response = await makeRestAPIRequest({
-        method: 'get',
-        path: `/companies?filter=id[in]:[${allCompanyIds().join(',')}]`,
-        bearer: SELLER_TOKEN(),
-      });
-
-      expect(response.status).toBe(200);
-
-      const ids = (response.body.data.companies as { id: string }[]).map(
-        (company) => company.id,
-      );
-
-      expect(ids).toEqual([setup.records.companyNorthId]);
-    });
-
-    it('does not return a record of another zone by id through REST', async () => {
-      const response = await makeRestAPIRequest({
-        method: 'get',
-        path: `/companies/${setup.records.companySouthId}`,
-        bearer: SELLER_TOKEN(),
-      });
-
-      expect(response.body.data?.company ?? null).toBeNull();
-    });
-  });
-
-  describe('linked activity', () => {
-    beforeAll(async () => {
-      await waitForAllJobsToFinish();
-    });
-
-    it('hides timeline activities of a company of another zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        findManyOperationFactory({
-          objectMetadataSingularName: 'timelineActivity',
-          objectMetadataPluralName: 'timelineActivities',
-          gqlFields: 'id',
-          filter: { targetCompanyId: { eq: setup.records.companySouthId } },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      expect(response.body.data.timelineActivities.edges).toHaveLength(0);
-    });
-
-    it('shows timeline activities of a company of the seller zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        findManyOperationFactory({
-          objectMetadataSingularName: 'timelineActivity',
-          objectMetadataPluralName: 'timelineActivities',
-          gqlFields: 'id',
-          filter: { targetCompanyId: { eq: setup.records.companyNorthId } },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      expect(
-        response.body.data.timelineActivities.edges.length,
-      ).toBeGreaterThan(0);
-    });
-  });
-
-  describe('notes and tasks', () => {
-    const noteSouthId = randomUUID();
-    const noteNorthId = randomUUID();
-    const noteUnlinkedId = randomUUID();
-    const taskSouthId = randomUUID();
-    const noteTargetSouthId = randomUUID();
-
-    const adminCreate = async (
-      nameSingular: string,
-      data: Record<string, unknown>,
-    ) => {
-      const response = await makeGraphqlAPIRequest(
-        createOneOperationFactory({
+    for (const { nameSingular, id } of createdIds) {
+      await makeGraphqlAPIRequest(
+        destroyOneOperationFactory({
           objectMetadataSingularName: nameSingular,
           gqlFields: 'id',
-          data,
+          recordId: id,
+        }),
+        ADMIN_TOKEN(),
+      );
+    }
+    await setAssignments([]).catch(() => undefined);
+    await cleanupZoneScope(setup);
+  }, METADATA_HOOK_TIMEOUT_MS);
+
+  describe('account seller (company only)', () => {
+    beforeAll(async () => {
+      await setAssignments([
+        { vendedorId: SELLER_A_MEMBER_ID, empresaId: setup.records.companyEId },
+      ]);
+    });
+
+    it('sees every sede, deal and contact of the account in every zone', async () => {
+      const records = setup.records;
+
+      await expectVisible(SELLER_A_TOKEN(), {
+        companies: [records.companyEId],
+        sedes: [records.sedeENeuquenId, records.sedeEBahiaId],
+        opportunities: [
+          records.opportunityENeuquenId,
+          records.opportunityEBahiaId,
+        ],
+        people: [records.personOfCompanyEId, records.personOfSedeENeuquenId],
+      });
+    });
+
+    it('lets the admin see everything', async () => {
+      const records = setup.records;
+
+      await expectVisible(ADMIN_TOKEN(), {
+        companies: [records.companyEId, records.companyFId, records.companyGId],
+        sedes: [
+          records.sedeENeuquenId,
+          records.sedeEBahiaId,
+          records.sedeFNeuquenId,
+        ],
+        opportunities: [
+          records.opportunityENeuquenId,
+          records.opportunityEBahiaId,
+        ],
+        people: [
+          records.personOfCompanyEId,
+          records.personOfSedeENeuquenId,
+          records.personOfCompanyGId,
+        ],
+      });
+    });
+  });
+
+  describe('zonal seller, account not exclusive', () => {
+    beforeAll(async () => {
+      await setAssignments([
+        { vendedorId: SELLER_A_MEMBER_ID, zonas: [ZONE_NEUQUEN] },
+      ]);
+    });
+
+    it('sees the Neuquén sede of E and E itself, not the Bahía sede', async () => {
+      const records = setup.records;
+
+      await expectVisible(SELLER_A_TOKEN(), {
+        companies: [records.companyEId, records.companyFId],
+        sedes: [records.sedeENeuquenId, records.sedeFNeuquenId],
+        opportunities: [records.opportunityENeuquenId],
+        people: [records.personOfCompanyEId, records.personOfSedeENeuquenId],
+      });
+    });
+  });
+
+  describe('zonal seller, account exclusive for another seller', () => {
+    it('sees nothing of E when the exclusive row has no zones', async () => {
+      const records = setup.records;
+
+      await setAssignments([
+        { vendedorId: SELLER_A_MEMBER_ID, zonas: [ZONE_NEUQUEN] },
+        {
+          vendedorId: SELLER_B_MEMBER_ID,
+          empresaId: records.companyEId,
+          exclusiva: true,
+        },
+      ]);
+
+      await expectVisible(SELLER_A_TOKEN(), {
+        companies: [records.companyFId],
+        sedes: [records.sedeFNeuquenId],
+      });
+    });
+
+    it('loses only the zones of an exclusive row that has zones', async () => {
+      const records = setup.records;
+
+      await setAssignments([
+        {
+          vendedorId: SELLER_A_MEMBER_ID,
+          zonas: [ZONE_NEUQUEN, ZONE_BAHIA],
+        },
+        {
+          vendedorId: SELLER_B_MEMBER_ID,
+          empresaId: records.companyEId,
+          zonas: [ZONE_NEUQUEN],
+          exclusiva: true,
+        },
+      ]);
+
+      await expectVisible(SELLER_A_TOKEN(), {
+        companies: [records.companyEId, records.companyFId, records.companyGId],
+        sedes: [records.sedeEBahiaId, records.sedeFNeuquenId],
+        opportunities: [records.opportunityEBahiaId],
+        people: [records.personOfCompanyEId, records.personOfCompanyGId],
+      });
+    });
+
+    it('keeps access for a row that names the exclusive account', async () => {
+      const records = setup.records;
+
+      await setAssignments([
+        {
+          vendedorId: SELLER_A_MEMBER_ID,
+          empresaId: records.companyEId,
+          zonas: [ZONE_NEUQUEN],
+        },
+        {
+          vendedorId: SELLER_B_MEMBER_ID,
+          empresaId: records.companyEId,
+          exclusiva: true,
+        },
+      ]);
+
+      await expectVisible(SELLER_A_TOKEN(), {
+        companies: [records.companyEId],
+        sedes: [records.sedeENeuquenId],
+        opportunities: [records.opportunityENeuquenId],
+        people: [records.personOfCompanyEId, records.personOfSedeENeuquenId],
+      });
+    });
+  });
+
+  describe('account split by zone between two sellers', () => {
+    beforeAll(async () => {
+      await setAssignments([
+        {
+          vendedorId: SELLER_A_MEMBER_ID,
+          empresaId: setup.records.companyEId,
+          zonas: [ZONE_NEUQUEN],
+        },
+        {
+          vendedorId: SELLER_B_MEMBER_ID,
+          empresaId: setup.records.companyEId,
+          zonas: [ZONE_BAHIA],
+        },
+      ]);
+    });
+
+    it('shows seller A only the Neuquén half', async () => {
+      const records = setup.records;
+
+      await expectVisible(SELLER_A_TOKEN(), {
+        companies: [records.companyEId],
+        sedes: [records.sedeENeuquenId],
+        opportunities: [records.opportunityENeuquenId],
+        people: [records.personOfCompanyEId, records.personOfSedeENeuquenId],
+      });
+    });
+
+    it('shows seller B only the Bahía half, and a contact only through its company', async () => {
+      const records = setup.records;
+
+      await expectVisible(SELLER_B_TOKEN(), {
+        companies: [records.companyEId],
+        sedes: [records.sedeEBahiaId],
+        opportunities: [records.opportunityEBahiaId],
+        people: [records.personOfCompanyEId],
+      });
+    });
+
+    describe('every read path of seller A', () => {
+      it('returns nothing for findOne on the hidden sede', async () => {
+        const response = await makeGraphqlAPIRequest(
+          findOneOperationFactory({
+            objectMetadataSingularName: 'sede',
+            gqlFields: 'id',
+            filter: { id: { eq: setup.records.sedeEBahiaId } },
+          }),
+          SELLER_A_TOKEN(),
+        );
+
+        expect(response.body.data?.sede ?? null).toBeNull();
+      });
+
+      it('counts and sums only visible deals', async () => {
+        const response = await makeGraphqlAPIRequest(
+          {
+            query: gql`
+              query ZoneScopeSum($filter: OpportunityFilterInput) {
+                opportunities(filter: $filter) {
+                  totalCount
+                  sumAmountAmountMicros
+                }
+              }
+            `,
+            variables: {
+              filter: { name: { like: `${setup.records.marker}%` } },
+            },
+          },
+          SELLER_A_TOKEN(),
+        );
+
+        expect(response.body.errors).toBeUndefined();
+        expect(response.body.data.opportunities.totalCount).toBe(1);
+        expect(response.body.data.opportunities.sumAmountAmountMicros).toBe(
+          1_000_000_000,
+        );
+      });
+
+      it('groups only visible sedes', async () => {
+        const response = await makeGraphqlAPIRequest(
+          groupByOperationFactory({
+            objectMetadataSingularName: 'sede',
+            objectMetadataPluralName: 'sedes',
+            groupBy: [{ zona: true }],
+            filter: { name: { like: `${setup.records.marker}%` } },
+          }),
+          SELLER_A_TOKEN(),
+        );
+
+        expect(response.body.errors).toBeUndefined();
+        expect(response.body.data.sedesGroupBy).toEqual([
+          expect.objectContaining({
+            groupByDimensionValues: [ZONE_NEUQUEN],
+            totalCount: 1,
+          }),
+        ]);
+      });
+
+      it('searches only visible records', async () => {
+        const { data } = await search({
+          searchInput: setup.records.marker,
+          limit: 50,
+          includedObjectNameSingulars: ['company', 'opportunity', 'sede'],
+          accessToken: SELLER_A_TOKEN(),
+        });
+
+        const foundIds = sorted(
+          data.search.edges.map(
+            (edge: { node: { recordId: string } }) => edge.node.recordId,
+          ),
+        );
+
+        expect(foundIds).toEqual(
+          sorted([
+            setup.records.companyEId,
+            setup.records.sedeENeuquenId,
+            setup.records.opportunityENeuquenId,
+          ]),
+        );
+      });
+
+      it('lists only visible records in a to-many relation', async () => {
+        const response = await makeGraphqlAPIRequest(
+          findOneOperationFactory({
+            objectMetadataSingularName: 'company',
+            gqlFields:
+              'id sedes { edges { node { id } } } opportunities { edges { node { id } } }',
+            filter: { id: { eq: setup.records.companyEId } },
+          }),
+          SELLER_A_TOKEN(),
+        );
+
+        expect(response.body.errors).toBeUndefined();
+        expect(edgeIds(response.body.data.company.sedes.edges)).toEqual([
+          setup.records.sedeENeuquenId,
+        ]);
+        expect(edgeIds(response.body.data.company.opportunities.edges)).toEqual(
+          [setup.records.opportunityENeuquenId],
+        );
+      });
+
+      it('does not match a relation filter on a hidden sede', async () => {
+        const response = await makeGraphqlAPIRequest(
+          findManyOperationFactory({
+            objectMetadataSingularName: 'person',
+            objectMetadataPluralName: 'people',
+            gqlFields: 'id',
+            filter: {
+              sede: { name: { like: `${setup.records.marker} E Bahía` } },
+            },
+          }),
+          SELLER_A_TOKEN(),
+        );
+
+        expect(response.body.errors).toBeUndefined();
+        expect(response.body.data.people.edges).toHaveLength(0);
+      });
+
+      it('lists only visible records through REST', async () => {
+        const response = await makeRestAPIRequest({
+          method: 'get',
+          path: `/sedes?filter=id[in]:[${[setup.records.sedeENeuquenId, setup.records.sedeEBahiaId].join(',')}]`,
+          bearer: SELLER_A_TOKEN(),
+        });
+
+        expect(response.status).toBe(200);
+        expect(
+          (response.body.data.sedes as { id: string }[]).map((sede) => sede.id),
+        ).toEqual([setup.records.sedeENeuquenId]);
+      });
+    });
+
+    describe('notes', () => {
+      const noteBahiaId = randomUUID();
+      const noteNeuquenId = randomUUID();
+
+      beforeAll(async () => {
+        for (const [id, title] of [
+          [noteBahiaId, 'Bahía note'],
+          [noteNeuquenId, 'Neuquén note'],
+        ]) {
+          await createAs(ADMIN_TOKEN(), 'note', { id, title });
+          rememberCreated('note', id);
+        }
+        await createAs(ADMIN_TOKEN(), 'noteTarget', {
+          noteId: noteBahiaId,
+          targetOpportunityId: setup.records.opportunityEBahiaId,
+        });
+        await createAs(ADMIN_TOKEN(), 'noteTarget', {
+          noteId: noteNeuquenId,
+          targetOpportunityId: setup.records.opportunityENeuquenId,
+        });
+      });
+
+      it('hides notes of the other half', async () => {
+        expect(
+          await findIds(
+            'note',
+            'notes',
+            [noteBahiaId, noteNeuquenId],
+            SELLER_A_TOKEN(),
+          ),
+        ).toEqual([noteNeuquenId]);
+      });
+    });
+  });
+
+  describe('assignments that do not grant access', () => {
+    it('ignores an expired row', async () => {
+      await setAssignments([
+        {
+          vendedorId: SELLER_A_MEMBER_ID,
+          zonas: [ZONE_NEUQUEN, ZONE_BAHIA],
+          vigenteHasta: isoDate(-1),
+        },
+      ]);
+
+      await expectVisible(SELLER_A_TOKEN(), {});
+    });
+
+    it('ignores a row that has not started', async () => {
+      await setAssignments([
+        {
+          vendedorId: SELLER_A_MEMBER_ID,
+          zonas: [ZONE_NEUQUEN, ZONE_BAHIA],
+          vigenteDesde: isoDate(2),
+        },
+      ]);
+
+      await expectVisible(SELLER_A_TOKEN(), {});
+    });
+
+    it('shows nothing to a seller without rows', async () => {
+      await setAssignments([
+        { vendedorId: SELLER_B_MEMBER_ID, zonas: [ZONE_NEUQUEN, ZONE_BAHIA] },
+      ]);
+
+      await expectVisible(SELLER_A_TOKEN(), {});
+    });
+  });
+
+  describe('assignments are not editable by a seller', () => {
+    let ownAssignmentId: string;
+
+    beforeAll(async () => {
+      await setAssignments([
+        { vendedorId: SELLER_A_MEMBER_ID, zonas: [ZONE_NEUQUEN] },
+        { vendedorId: SELLER_B_MEMBER_ID, zonas: [ZONE_BAHIA] },
+      ]);
+
+      const response = await makeGraphqlAPIRequest(
+        findManyOperationFactory({
+          objectMetadataSingularName: 'asignacionComercial',
+          objectMetadataPluralName: 'asignacionesComerciales',
+          gqlFields: 'id vendedorId',
+          filter: { vendedorId: { eq: SELLER_A_MEMBER_ID } },
         }),
         ADMIN_TOKEN(),
       );
 
+      ownAssignmentId =
+        response.body.data.asignacionesComerciales.edges[0].node.id;
+    });
+
+    it('reads only its own rows', async () => {
+      const response = await makeGraphqlAPIRequest(
+        findManyOperationFactory({
+          objectMetadataSingularName: 'asignacionComercial',
+          objectMetadataPluralName: 'asignacionesComerciales',
+          gqlFields: 'id',
+        }),
+        SELLER_A_TOKEN(),
+      );
+
       expect(response.body.errors).toBeUndefined();
+      expect(edgeIds(response.body.data.asignacionesComerciales.edges)).toEqual(
+        [ownAssignmentId],
+      );
+    });
+
+    it('cannot widen its own row through GraphQL', async () => {
+      const response = await makeGraphqlAPIRequest(
+        updateOneOperationFactory({
+          objectMetadataSingularName: 'asignacionComercial',
+          gqlFields: 'id',
+          recordId: ownAssignmentId,
+          data: { zonas: [ZONE_NEUQUEN, ZONE_BAHIA] },
+        }),
+        SELLER_A_TOKEN(),
+      );
+
+      expect(response.body.errors).toBeDefined();
+      expect(
+        (await findAsAdmin('asignacionComercial', ownAssignmentId, 'zonas'))
+          .zonas,
+      ).toEqual([ZONE_NEUQUEN]);
+    });
+
+    it('cannot widen its own row through REST', async () => {
+      await makeRestAPIRequest({
+        method: 'patch',
+        path: `/asignacionesComerciales/${ownAssignmentId}`,
+        bearer: SELLER_A_TOKEN(),
+        body: { zonas: [ZONE_NEUQUEN, ZONE_BAHIA] },
+      });
+
+      expect(
+        (await findAsAdmin('asignacionComercial', ownAssignmentId, 'zonas'))
+          .zonas,
+      ).toEqual([ZONE_NEUQUEN]);
+    });
+
+    it('cannot create a row', async () => {
+      const response = await createAs(SELLER_A_TOKEN(), 'asignacionComercial', {
+        name: 'self-granted',
+        vendedorId: SELLER_A_MEMBER_ID,
+        zonas: [ZONE_BAHIA],
+      });
+
+      rememberCreated(
+        'asignacionComercial',
+        response.body.data?.createAsignacionComercial?.id,
+      );
+      expect(response.body.errors).toBeDefined();
+    });
+
+    it('cannot delete a row', async () => {
+      const response = await makeGraphqlAPIRequest(
+        deleteOneOperationFactory({
+          objectMetadataSingularName: 'asignacionComercial',
+          gqlFields: 'id',
+          recordId: ownAssignmentId,
+        }),
+        SELLER_A_TOKEN(),
+      );
+
+      expect(response.body.errors).toBeDefined();
+    });
+  });
+
+  describe('writes', () => {
+    beforeAll(async () => {
+      await setAssignments([
+        {
+          vendedorId: SELLER_A_MEMBER_ID,
+          empresaId: setup.records.companyEId,
+          zonas: [ZONE_NEUQUEN],
+        },
+      ]);
+    });
+
+    it('creates a deal in an assigned pair', async () => {
+      const response = await createAs(SELLER_A_TOKEN(), 'opportunity', {
+        name: `${setup.records.marker} new deal`,
+        companyId: setup.records.companyEId,
+        zona: ZONE_NEUQUEN,
+      });
+
+      rememberCreated('opportunity', response.body.data?.createOpportunity?.id);
+      expect(response.body.errors).toBeUndefined();
+    });
+
+    it('rejects a deal in an unassigned zone of the account', async () => {
+      const response = await createAs(SELLER_A_TOKEN(), 'opportunity', {
+        name: `${setup.records.marker} intruder deal`,
+        companyId: setup.records.companyEId,
+        zona: ZONE_BAHIA,
+      });
+
+      rememberCreated('opportunity', response.body.data?.createOpportunity?.id);
+      expect(response.body.errors).toBeDefined();
+    });
+
+    it('rejects a sede of an unassigned account', async () => {
+      const response = await createAs(SELLER_A_TOKEN(), 'sede', {
+        name: `${setup.records.marker} intruder sede`,
+        empresaId: setup.records.companyFId,
+        zona: ZONE_NEUQUEN,
+      });
+
+      rememberCreated('sede', response.body.data?.createSede?.id);
+      expect(response.body.errors).toBeDefined();
+    });
+
+    it('rejects moving a deal to another zone', async () => {
+      const response = await makeGraphqlAPIRequest(
+        updateOneOperationFactory({
+          objectMetadataSingularName: 'opportunity',
+          gqlFields: 'id',
+          recordId: setup.records.opportunityENeuquenId,
+          data: { zona: ZONE_BAHIA },
+        }),
+        SELLER_A_TOKEN(),
+      );
+
+      expect(response.body.errors).toBeDefined();
+      expect(
+        (
+          await findAsAdmin(
+            'opportunity',
+            setup.records.opportunityENeuquenId,
+            'zona',
+          )
+        ).zona,
+      ).toBe(ZONE_NEUQUEN);
+    });
+
+    it('rejects moving a deal to another account', async () => {
+      const response = await makeGraphqlAPIRequest(
+        updateOneOperationFactory({
+          objectMetadataSingularName: 'opportunity',
+          gqlFields: 'id',
+          recordId: setup.records.opportunityENeuquenId,
+          data: { companyId: setup.records.companyFId },
+        }),
+        SELLER_A_TOKEN(),
+      );
+
+      expect(response.body.errors).toBeDefined();
+    });
+
+    it('does not update a hidden record', async () => {
+      await makeGraphqlAPIRequest(
+        updateOneOperationFactory({
+          objectMetadataSingularName: 'sede',
+          gqlFields: 'id',
+          recordId: setup.records.sedeEBahiaId,
+          data: { name: 'hijacked' },
+        }),
+        SELLER_A_TOKEN(),
+      );
+
+      expect(
+        (await findAsAdmin('sede', setup.records.sedeEBahiaId, 'name')).name,
+      ).toBe(`${setup.records.marker} E Bahía`);
+    });
+
+    it('updates only visible records in a bulk update', async () => {
+      await makeGraphqlAPIRequest(
+        updateManyOperationFactory({
+          objectMetadataSingularName: 'sede',
+          objectMetadataPluralName: 'sedes',
+          gqlFields: 'id',
+          filter: { name: { like: `${setup.records.marker}%` } },
+          data: { name: `${setup.records.marker} renamed` },
+        }),
+        SELLER_A_TOKEN(),
+      );
+
+      expect(
+        (await findAsAdmin('sede', setup.records.sedeEBahiaId, 'name')).name,
+      ).toBe(`${setup.records.marker} E Bahía`);
+    });
+
+    it('does not delete or destroy a hidden record', async () => {
+      for (const factory of [
+        deleteOneOperationFactory,
+        destroyOneOperationFactory,
+      ]) {
+        await makeGraphqlAPIRequest(
+          factory({
+            objectMetadataSingularName: 'sede',
+            gqlFields: 'id',
+            recordId: setup.records.sedeEBahiaId,
+          }),
+          SELLER_A_TOKEN(),
+        );
+      }
+
+      const sede = await findAsAdmin(
+        'sede',
+        setup.records.sedeEBahiaId,
+        'id deletedAt',
+      );
+
+      expect(sede?.id).toBe(setup.records.sedeEBahiaId);
+      expect(sede?.deletedAt ?? null).toBeNull();
+    });
+
+    it('rejects linking a contact to a hidden sede', async () => {
+      const response = await createAs(SELLER_A_TOKEN(), 'person', {
+        name: { firstName: setup.records.marker, lastName: 'Intruder' },
+        sedeId: setup.records.sedeEBahiaId,
+      });
+
+      rememberCreated('person', response.body.data?.createPerson?.id);
+      expect(response.body.errors).toBeDefined();
+    });
+
+    it('keeps a new unlinked contact visible to its creator only', async () => {
+      const response = await createAs(SELLER_A_TOKEN(), 'person', {
+        name: { firstName: setup.records.marker, lastName: 'Fresh' },
+      });
+
+      expect(response.body.errors).toBeUndefined();
+
+      const personId = response.body.data.createPerson.id;
+
+      rememberCreated('person', personId);
+      expect(
+        await findIds('person', 'people', [personId], SELLER_A_TOKEN()),
+      ).toEqual([personId]);
+      expect(
+        await findIds('person', 'people', [personId], SELLER_B_TOKEN()),
+      ).toEqual([]);
+    });
+  });
+
+  describe('zonal seller writes', () => {
+    beforeAll(async () => {
+      await setAssignments([
+        { vendedorId: SELLER_A_MEMBER_ID, zonas: [ZONE_NEUQUEN] },
+      ]);
+    });
+
+    it('creates a company in its zone and rejects one in another', async () => {
+      const allowed = await createAs(SELLER_A_TOKEN(), 'company', {
+        name: `${setup.records.marker} new Neuquén`,
+        zona: ZONE_NEUQUEN,
+      });
+      const rejected = await createAs(SELLER_A_TOKEN(), 'company', {
+        name: `${setup.records.marker} new Bahía`,
+        zona: ZONE_BAHIA,
+      });
+
+      rememberCreated('company', allowed.body.data?.createCompany?.id);
+      rememberCreated('company', rejected.body.data?.createCompany?.id);
+      expect(allowed.body.errors).toBeUndefined();
+      expect(rejected.body.errors).toBeDefined();
+    });
+
+    it('fills in its only zone when creating a deal without one', async () => {
+      const response = await createAs(
+        SELLER_A_TOKEN(),
+        'opportunity',
+        { name: `${setup.records.marker} empty deal` },
+        'id zona',
+      );
+
+      rememberCreated('opportunity', response.body.data?.createOpportunity?.id);
+      expect(response.body.errors).toBeUndefined();
+      expect(response.body.data.createOpportunity.zona).toBe(ZONE_NEUQUEN);
+    });
+  });
+
+  describe('management objects', () => {
+    const ids = {
+      minutaOfA: randomUUID(),
+      minutaOfB: randomUUID(),
+      objetivoOfA: randomUUID(),
+      objetivoOfB: randomUUID(),
+      ventaOfVisibleDeal: randomUUID(),
+      ventaOfHiddenDealOfVisibleCompany: randomUUID(),
+      ventaOfVisibleCompany: randomUUID(),
+      ventaOfHiddenCompany: randomUUID(),
+      ventaUnlinked: randomUUID(),
+    };
+
+    const adminCreateAll = async (
+      nameSingular: string,
+      rows: Record<string, unknown>[],
+    ) => {
+      for (const row of rows) {
+        const response = await createAs(ADMIN_TOKEN(), nameSingular, row);
+
+        expect(response.body.errors).toBeUndefined();
+      }
     };
 
     beforeAll(async () => {
-      await adminCreate('note', { id: noteSouthId, title: 'South note' });
-      await adminCreate('note', { id: noteNorthId, title: 'North note' });
-      await adminCreate('note', { id: noteUnlinkedId, title: 'Free note' });
-      await adminCreate('task', { id: taskSouthId, title: 'South task' });
-      await adminCreate('noteTarget', {
-        id: noteTargetSouthId,
-        noteId: noteSouthId,
-        targetCompanyId: setup.records.companySouthId,
-      });
-      await adminCreate('noteTarget', {
-        noteId: noteNorthId,
-        targetCompanyId: setup.records.companyNorthId,
-      });
-      await adminCreate('taskTarget', {
-        taskId: taskSouthId,
-        targetPersonId: setup.records.personSouthId,
-      });
+      const records = setup.records;
+
+      await setAssignments([
+        {
+          vendedorId: SELLER_A_MEMBER_ID,
+          empresaId: records.companyEId,
+          zonas: [ZONE_NEUQUEN],
+        },
+      ]);
+
+      await adminCreateAll('minuta', [
+        { id: ids.minutaOfA, name: 'A', vendedorId: SELLER_A_MEMBER_ID },
+        { id: ids.minutaOfB, name: 'B', vendedorId: SELLER_B_MEMBER_ID },
+      ]);
+      await adminCreateAll('objetivo', [
+        {
+          id: ids.objetivoOfA,
+          name: 'A',
+          vendedorId: SELLER_A_MEMBER_ID,
+          periodoId: records.periodoId,
+        },
+        {
+          id: ids.objetivoOfB,
+          name: 'B',
+          vendedorId: SELLER_B_MEMBER_ID,
+          periodoId: records.periodoId,
+        },
+      ]);
+      await adminCreateAll('ventaMercurio', [
+        {
+          id: ids.ventaOfVisibleDeal,
+          name: 'visible deal',
+          oportunidadId: records.opportunityENeuquenId,
+          empresaId: records.companyEId,
+        },
+        {
+          id: ids.ventaOfHiddenDealOfVisibleCompany,
+          name: 'hidden deal',
+          oportunidadId: records.opportunityEBahiaId,
+          empresaId: records.companyEId,
+        },
+        {
+          id: ids.ventaOfVisibleCompany,
+          name: 'visible company',
+          empresaId: records.companyEId,
+        },
+        {
+          id: ids.ventaOfHiddenCompany,
+          name: 'hidden company',
+          empresaId: records.companyFId,
+        },
+        { id: ids.ventaUnlinked, name: 'unlinked' },
+      ]);
     });
 
-    afterAll(async () => {
-      for (const [nameSingular, id] of [
-        ['note', noteSouthId],
-        ['note', noteNorthId],
-        ['note', noteUnlinkedId],
-        ['task', taskSouthId],
-      ]) {
-        await makeGraphqlAPIRequest(
-          destroyOneOperationFactory({
-            objectMetadataSingularName: nameSingular,
-            gqlFields: 'id',
-            recordId: id,
-          }),
+    it('shows a seller only its own minutas and objetivos', async () => {
+      expect(
+        await findIds(
+          'minuta',
+          'minutas',
+          [ids.minutaOfA, ids.minutaOfB],
+          SELLER_A_TOKEN(),
+        ),
+      ).toEqual([ids.minutaOfA]);
+      expect(
+        await findIds(
+          'objetivo',
+          'objetivos',
+          [ids.objetivoOfA, ids.objetivoOfB],
+          SELLER_A_TOKEN(),
+        ),
+      ).toEqual([ids.objetivoOfA]);
+    });
+
+    it('assigns a new minuta to its creator and rejects one for someone else', async () => {
+      const own = await createAs(
+        SELLER_A_TOKEN(),
+        'minuta',
+        { name: 'mine' },
+        'id vendedorId',
+      );
+      const foreign = await createAs(SELLER_A_TOKEN(), 'minuta', {
+        name: 'not mine',
+        vendedorId: SELLER_B_MEMBER_ID,
+      });
+
+      rememberCreated('minuta', own.body.data?.createMinuta?.id);
+      rememberCreated('minuta', foreign.body.data?.createMinuta?.id);
+      expect(own.body.errors).toBeUndefined();
+      expect(own.body.data.createMinuta.vendedorId).toBe(SELLER_A_MEMBER_ID);
+      expect(foreign.body.errors).toBeDefined();
+    });
+
+    it('rejects handing an objetivo to another seller', async () => {
+      const response = await makeGraphqlAPIRequest(
+        updateOneOperationFactory({
+          objectMetadataSingularName: 'objetivo',
+          gqlFields: 'id',
+          recordId: ids.objetivoOfA,
+          data: { vendedorId: SELLER_B_MEMBER_ID },
+        }),
+        SELLER_A_TOKEN(),
+      );
+
+      expect(response.body.errors).toBeDefined();
+    });
+
+    it('reads periodos but cannot write them', async () => {
+      expect(
+        await findIds(
+          'periodo',
+          'periodos',
+          [setup.records.periodoId],
+          SELLER_A_TOKEN(),
+        ),
+      ).toEqual([setup.records.periodoId]);
+
+      const created = await createAs(SELLER_A_TOKEN(), 'periodo', {
+        name: `${setup.records.marker} intruder`,
+      });
+      const updated = await makeGraphqlAPIRequest(
+        updateOneOperationFactory({
+          objectMetadataSingularName: 'periodo',
+          gqlFields: 'id',
+          recordId: setup.records.periodoId,
+          data: { name: 'hijacked' },
+        }),
+        SELLER_A_TOKEN(),
+      );
+
+      rememberCreated('periodo', created.body.data?.createPeriodo?.id);
+      expect(created.body.errors).toBeDefined();
+      expect(updated.body.errors).toBeDefined();
+    });
+
+    it('shows a sale through its deal, else through its company', async () => {
+      expect(
+        await findIds(
+          'ventaMercurio',
+          'ventasMercurio',
+          [
+            ids.ventaOfVisibleDeal,
+            ids.ventaOfHiddenDealOfVisibleCompany,
+            ids.ventaOfVisibleCompany,
+            ids.ventaOfHiddenCompany,
+            ids.ventaUnlinked,
+          ],
+          SELLER_A_TOKEN(),
+        ),
+      ).toEqual(sorted([ids.ventaOfVisibleDeal, ids.ventaOfVisibleCompany]));
+    });
+  });
+
+  describe('objects missing from the config', () => {
+    beforeAll(async () => {
+      await setAssignments([
+        { vendedorId: SELLER_A_MEMBER_ID, zonas: [ZONE_NEUQUEN, ZONE_BAHIA] },
+      ]);
+    });
+
+    it('are closed to the seller and open to the admin', async () => {
+      const ids = [setup.records.unlistedRecordId];
+
+      expect(
+        await findIds(
+          'objetoSinConfigurar',
+          'objetosSinConfigurar',
+          ids,
+          SELLER_A_TOKEN(),
+        ),
+      ).toEqual([]);
+      expect(
+        await findIds(
+          'objetoSinConfigurar',
+          'objetosSinConfigurar',
+          ids,
           ADMIN_TOKEN(),
-        );
-      }
+        ),
+      ).toEqual(ids);
     });
 
-    it('hides notes linked to another zone and keeps the rest', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'note',
-          namePlural: 'notes',
-          ids: [noteSouthId, noteNorthId, noteUnlinkedId],
-          token: SELLER_TOKEN(),
-        }),
-      ).toEqual(sorted([noteNorthId, noteUnlinkedId]));
-    });
+    it('cannot be written by the seller', async () => {
+      const response = await createAs(SELLER_A_TOKEN(), 'objetoSinConfigurar', {
+        name: `${setup.records.marker} sneaked in`,
+      });
 
-    it('hides tasks linked to another zone', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'task',
-          namePlural: 'tasks',
-          ids: [taskSouthId],
-          token: SELLER_TOKEN(),
-        }),
-      ).toEqual([]);
-    });
-
-    it('hides note targets pointing to another zone', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'noteTarget',
-          namePlural: 'noteTargets',
-          ids: [noteTargetSouthId],
-          token: SELLER_TOKEN(),
-        }),
-      ).toEqual([]);
-    });
-
-    it('lets the admin see every note', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'note',
-          namePlural: 'notes',
-          ids: [noteSouthId, noteNorthId, noteUnlinkedId],
-          token: ADMIN_TOKEN(),
-        }),
-      ).toEqual(sorted([noteSouthId, noteNorthId, noteUnlinkedId]));
+      rememberCreated(
+        'objetoSinConfigurar',
+        response.body.data?.createObjetoSinConfigurar?.id,
+      );
+      expect(response.body.errors).toBeDefined();
     });
   });
 
@@ -491,6 +1086,10 @@ describe('zone scope (Macssen fork)', () => {
     let apiKeyToken: string;
 
     beforeAll(async () => {
+      await setAssignments([
+        { vendedorId: SELLER_A_MEMBER_ID, zonas: [ZONE_NEUQUEN, ZONE_BAHIA] },
+      ]);
+
       const response = await makeMetadataAPIRequest({
         query: gql`
           mutation CreateApiKey($input: CreateApiKeyInput!) {
@@ -528,232 +1127,8 @@ describe('zone scope (Macssen fork)', () => {
       }
     });
 
-    it('sees no scoped record, since an api key has no zones', async () => {
-      expect(
-        await findIds({
-          nameSingular: 'company',
-          namePlural: 'companies',
-          ids: allCompanyIds(),
-          token: apiKeyToken,
-        }),
-      ).toEqual([]);
-    });
-  });
-
-  describe('writes', () => {
-    it('does not update a record of another zone', async () => {
-      await makeGraphqlAPIRequest(
-        updateOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id',
-          recordId: setup.records.companySouthId,
-          data: { name: 'hijacked' },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      const company = await findCompanyAsAdmin(
-        setup.records.companySouthId,
-        'name',
-      );
-
-      expect(company.name).toBe(`${setup.records.marker} South`);
-    });
-
-    it('updates only same-zone records in a bulk update', async () => {
-      await makeGraphqlAPIRequest(
-        updateManyOperationFactory({
-          objectMetadataSingularName: 'company',
-          objectMetadataPluralName: 'companies',
-          gqlFields: 'id',
-          filter: { id: { in: allCompanyIds() } },
-          data: { employees: 42 },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      const north = await findCompanyAsAdmin(
-        setup.records.companyNorthId,
-        'employees',
-      );
-      const south = await findCompanyAsAdmin(
-        setup.records.companySouthId,
-        'employees',
-      );
-
-      expect(north.employees).toBe(42);
-      expect(south.employees).not.toBe(42);
-    });
-
-    it('does not soft-delete a record of another zone', async () => {
-      await makeGraphqlAPIRequest(
-        deleteOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id',
-          recordId: setup.records.companySouthId,
-        }),
-        SELLER_TOKEN(),
-      );
-
-      const company = await findCompanyAsAdmin(
-        setup.records.companySouthId,
-        'id deletedAt',
-      );
-
-      expect(company?.id).toBe(setup.records.companySouthId);
-      expect(company?.deletedAt ?? null).toBeNull();
-    });
-
-    it('does not destroy a record of another zone', async () => {
-      await makeGraphqlAPIRequest(
-        destroyOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id',
-          recordId: setup.records.companySouthId,
-        }),
-        SELLER_TOKEN(),
-      );
-
-      const company = await findCompanyAsAdmin(
-        setup.records.companySouthId,
-        'id',
-      );
-
-      expect(company?.id).toBe(setup.records.companySouthId);
-    });
-
-    it('rejects moving a record to another zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        updateOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id',
-          recordId: setup.records.companyNorthId,
-          data: { zona: ZONE_SOUTH },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeDefined();
-
-      const company = await findCompanyAsAdmin(
-        setup.records.companyNorthId,
-        'zona',
-      );
-
-      expect(company.zona).toBe(ZONE_NORTH);
-    });
-
-    it('rejects clearing the zone of a record', async () => {
-      const response = await makeGraphqlAPIRequest(
-        updateOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id',
-          recordId: setup.records.companyNorthId,
-          data: { zona: null },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeDefined();
-    });
-
-    it('rejects creating a record in another zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        createOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id',
-          data: { name: `${setup.records.marker} Intruder`, zona: ZONE_SOUTH },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeDefined();
-
-      const createdId = response.body.data?.createCompany?.id;
-
-      if (isDefined(createdId)) {
-        createdCompanyIds.push(createdId);
-      }
-
-      expect(createdId ?? null).toBeNull();
-    });
-
-    it('fills in the only zone of the seller when creating without one', async () => {
-      const response = await makeGraphqlAPIRequest(
-        createOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id zona',
-          data: { name: `${setup.records.marker} Created` },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      createdCompanyIds.push(response.body.data.createCompany.id);
-      expect(response.body.data.createCompany.zona).toBe(ZONE_NORTH);
-    });
-
-    it('creates a record in the seller zone', async () => {
-      const response = await makeGraphqlAPIRequest(
-        createOneOperationFactory({
-          objectMetadataSingularName: 'company',
-          gqlFields: 'id zona',
-          data: { name: `${setup.records.marker} Created2`, zona: ZONE_NORTH },
-        }),
-        SELLER_TOKEN(),
-      );
-
-      expect(response.body.errors).toBeUndefined();
-      createdCompanyIds.push(response.body.data.createCompany.id);
-    });
-  });
-
-  describe('fail closed', () => {
-    it('shows nothing once the seller has no zone assignment', async () => {
-      const softDelete = await makeGraphqlAPIRequest(
-        deleteOneOperationFactory({
-          objectMetadataSingularName: 'asignacionZona',
-          gqlFields: 'id',
-          recordId: setup.records.assignmentId,
-        }),
-        ADMIN_TOKEN(),
-      );
-
-      expect(softDelete.body.errors).toBeUndefined();
-
-      try {
-        expect(
-          await findIds({
-            nameSingular: 'company',
-            namePlural: 'companies',
-            ids: allCompanyIds(),
-            token: SELLER_TOKEN(),
-          }),
-        ).toEqual([]);
-      } finally {
-        await makeGraphqlAPIRequest(
-          {
-            query: gql`
-              mutation RestoreAssignment($id: UUID!) {
-                restoreAsignacionZona(id: $id) {
-                  id
-                }
-              }
-            `,
-            variables: { id: setup.records.assignmentId },
-          },
-          ADMIN_TOKEN(),
-        );
-      }
-
-      expect(
-        await findIds({
-          nameSingular: 'company',
-          namePlural: 'companies',
-          ids: allCompanyIds(),
-          token: SELLER_TOKEN(),
-        }),
-      ).toEqual([setup.records.companyNorthId]);
+    it('sees nothing, since an api key has no member', async () => {
+      await expectVisible(apiKeyToken, {});
     });
   });
 });
