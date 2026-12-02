@@ -87,6 +87,8 @@ jobs:
       - name: Log in to GHCR
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Build and push
+        env:
+          OWNER: ${{ github.repository_owner }}
         run: |
           docker buildx create --use
           docker buildx build \
@@ -96,6 +98,6 @@ jobs:
             --build-arg APP_VERSION="${{ steps.tag.outputs.value }}" \
             --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
             --label org.opencontainers.image.licenses="AGPL-3.0" \
-            --tag "ghcr.io/${{ github.repository_owner }}/twenty:${{ steps.tag.outputs.value }}" \
+            --tag "ghcr.io/${OWNER,,}/twenty:${{ steps.tag.outputs.value }}" \
             --push \
             .
