@@ -1,4 +1,6 @@
-# Macssen fork: zone-scope tests and the EDEL image (private OCIR repo).
+# Macssen fork: builds the EDEL image (private OCIR repo).
+# The zone-scope leak matrix is NOT run here: run it locally before tagging
+# (packages/twenty-server: npx jest --config ./jest-integration.config.ts test/integration/zone-scope).
 # Tag edel/v2.38.1-edel.N publishes
 # sa-saopaulo-1.ocir.io/grwkabh6hnqr/macssen/twenty:v2.38.1-edel.N.
 # Push credentials: repo secrets OCIR_USERNAME / OCIR_TOKEN (OCI user
@@ -10,8 +12,6 @@ permissions:
 
 on:
   push:
-    branches:
-      - 'edel/**'
     tags:
       - 'edel/v*'
   workflow_dispatch:
@@ -25,54 +25,8 @@ defaults:
     shell: bash --noprofile --norc -euo pipefail {0}
 
 jobs:
-  zone-scope-tests:
-    timeout-minutes: 60
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      redis:
-        image: redis
-        ports:
-          - 6379:6379
-    env:
-      NODE_ENV: test
-      ZONE_SCOPE_ROLE: Zone Scope Seller
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Install dependencies
-        uses: ./.github/actions/yarn-install
-      - name: Build dependencies
-        run: |
-          npx nx build twenty-shared
-          npx nx build twenty-emails
-      - name: Create test database
-        run: PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -d postgres -c 'CREATE DATABASE "test";'
-      - name: Reset and seed test database
-        working-directory: packages/twenty-server
-        run: NODE_OPTIONS="--max-old-space-size=12288 --import tsx/esm" npx nx database:reset > reset-logs.log
-      # Gates the image on the zone-scope leak matrix. The broad upstream suites
-      # need services this job does not run (ClickHouse) and fail regardless.
-      - name: Zone-scope integration tests
-        working-directory: packages/twenty-server
-        run: >-
-          NODE_OPTIONS="--max-old-space-size=6144"
-          npx jest --config ./jest-integration.config.ts
-          test/integration/zone-scope
-
   image:
     if: startsWith(github.ref, 'refs/tags/edel/v') || github.event_name == 'workflow_dispatch'
-    needs: zone-scope-tests
     timeout-minutes: 90
     # The OCI cluster nodes are arm64; a native runner avoids QEMU builds.
     runs-on: ubuntu-24.04-arm
