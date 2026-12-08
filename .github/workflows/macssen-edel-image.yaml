@@ -1,10 +1,12 @@
-# Macssen fork: zone-scope tests and the EDEL image (ghcr.io/macssen/twenty).
-# Tag edel/v2.38.1-edel.N publishes ghcr.io/macssen/twenty:v2.38.1-edel.N.
+# Macssen fork: zone-scope tests and the EDEL image (private OCIR repo).
+# Tag edel/v2.38.1-edel.N publishes
+# sa-saopaulo-1.ocir.io/grwkabh6hnqr/macssen/twenty:v2.38.1-edel.N.
+# Push credentials: repo secrets OCIR_USERNAME / OCIR_TOKEN (OCI user
+# ci-ocir-push, allowed only to manage repos).
 name: Macssen EDEL image
 
 permissions:
   contents: read
-  packages: write
 
 on:
   push:
@@ -84,11 +86,14 @@ jobs:
           else
             echo "value=edel-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
           fi
-      - name: Log in to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Log in to OCIR
+        env:
+          OCIR_USERNAME: ${{ secrets.OCIR_USERNAME }}
+          OCIR_TOKEN: ${{ secrets.OCIR_TOKEN }}
+        run: printf '%s' "$OCIR_TOKEN" | docker login sa-saopaulo-1.ocir.io -u "$OCIR_USERNAME" --password-stdin
       - name: Build and push
         env:
-          OWNER: ${{ github.repository_owner }}
+          IMAGE: sa-saopaulo-1.ocir.io/grwkabh6hnqr/macssen/twenty
         run: |
           docker buildx create --use
           docker buildx build \
@@ -98,6 +103,6 @@ jobs:
             --build-arg APP_VERSION="${{ steps.tag.outputs.value }}" \
             --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
             --label org.opencontainers.image.licenses="AGPL-3.0" \
-            --tag "ghcr.io/${OWNER,,}/twenty:${{ steps.tag.outputs.value }}" \
+            --tag "${IMAGE}:${{ steps.tag.outputs.value }}" \
             --push \
             .
