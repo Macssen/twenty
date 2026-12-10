@@ -183,6 +183,52 @@ export class ConfigVariables {
   @ValidateIf((env) => env.AUTH_GOOGLE_ENABLED)
   AUTH_GOOGLE_CALLBACK_URL: string;
 
+  // EDEL fork: trusted Google ID token exchange (see
+  // auth/trusted-google-exchange/trusted-google-exchange.README.md). Env-only so
+  // it can never be enabled or re-keyed from the admin panel or the database.
+  @ConfigVariablesMetadata({
+    group: ConfigVariablesGroup.GOOGLE_AUTH,
+    description:
+      'Enable the trusted Google ID token exchange endpoints used by the EDEL frontend Worker',
+    type: ConfigVariableType.BOOLEAN,
+    isEnvOnly: true,
+  })
+  @IsOptional()
+  TRUSTED_GOOGLE_EXCHANGE_ENABLED = false;
+
+  @ConfigVariablesMetadata({
+    group: ConfigVariablesGroup.GOOGLE_AUTH,
+    isSensitive: true,
+    description:
+      'Service secret (32+ characters) the trusted caller presents as Bearer on the trusted Google exchange endpoints',
+    type: ConfigVariableType.STRING,
+    isEnvOnly: true,
+  })
+  @IsOptional()
+  TRUSTED_GOOGLE_EXCHANGE_SECRET: string;
+
+  @ConfigVariablesMetadata({
+    group: ConfigVariablesGroup.GOOGLE_AUTH,
+    isSensitive: false,
+    description:
+      'Comma-separated Google OAuth client IDs accepted as audience of the exchanged ID token',
+    type: ConfigVariableType.STRING,
+    isEnvOnly: true,
+  })
+  @IsOptional()
+  TRUSTED_GOOGLE_EXCHANGE_AUDIENCES: string;
+
+  @ConfigVariablesMetadata({
+    group: ConfigVariablesGroup.GOOGLE_AUTH,
+    isSensitive: false,
+    description:
+      'Comma-separated Google Workspace domains (hd claim) accepted by the trusted Google exchange',
+    type: ConfigVariableType.STRING,
+    isEnvOnly: true,
+  })
+  @IsOptional()
+  TRUSTED_GOOGLE_EXCHANGE_HOSTED_DOMAINS: string;
+
   @ConfigVariablesMetadata({
     group: ConfigVariablesGroup.GOOGLE_AUTH,
     description: 'Enable or disable the Gmail messaging integration',

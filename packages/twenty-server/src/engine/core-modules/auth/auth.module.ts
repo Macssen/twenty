@@ -34,6 +34,9 @@ import { LoginTokenService } from 'src/engine/core-modules/auth/token/services/l
 import { RefreshTokenService } from 'src/engine/core-modules/auth/token/services/refresh-token.service';
 import { TransientTokenService } from 'src/engine/core-modules/auth/token/services/transient-token.service';
 import { TokenModule } from 'src/engine/core-modules/auth/token/token.module';
+import { TrustedGoogleExchangeController } from 'src/engine/core-modules/auth/trusted-google-exchange/trusted-google-exchange.controller';
+import { TrustedGoogleExchangeGuard } from 'src/engine/core-modules/auth/trusted-google-exchange/trusted-google-exchange.guard';
+import { TrustedGoogleExchangeService } from 'src/engine/core-modules/auth/trusted-google-exchange/trusted-google-exchange.service';
 import { BillingModule } from 'src/engine/core-modules/billing/billing.module';
 import { DomainServerConfigModule } from 'src/engine/core-modules/domain/domain-server-config/domain-server-config.module';
 import { SubdomainManagerModule } from 'src/engine/core-modules/domain/subdomain-manager/subdomain-manager.module';
@@ -69,6 +72,7 @@ import { ConnectedAccountTokenEncryptionModule } from 'src/engine/metadata-modul
 import { MessageChannelEntity } from 'src/engine/metadata-modules/message-channel/entities/message-channel.entity';
 import { ObjectMetadataEntity } from 'src/engine/metadata-modules/object-metadata/object-metadata.entity';
 import { PermissionsModule } from 'src/engine/metadata-modules/permissions/permissions.module';
+import { UserRoleModule } from 'src/engine/metadata-modules/user-role/user-role.module';
 import { WorkspaceCacheModule } from 'src/engine/workspace-cache/workspace-cache.module';
 import { CalendarChannelSyncStatusService } from 'src/modules/calendar/common/services/calendar-channel-sync-status.service';
 import { ConnectedAccountModule } from 'src/modules/connected-account/connected-account.module';
@@ -136,6 +140,7 @@ import { JwtAuthStrategy } from './strategies/jwt.auth.strategy';
     ConnectedAccountTokenEncryptionModule,
     EmailAliasManagerModule,
     UserSessionModule,
+    UserRoleModule,
   ],
   controllers: [
     GoogleAuthController,
@@ -145,6 +150,7 @@ import { JwtAuthStrategy } from './strategies/jwt.auth.strategy';
     OAuthPropagatorController,
     SsoAuthController,
     ConnectionProviderOAuthController,
+    TrustedGoogleExchangeController,
   ],
   providers: [
     SignInUpService,
@@ -171,6 +177,8 @@ import { JwtAuthStrategy } from './strategies/jwt.auth.strategy';
     UpdateConnectedAccountOnReconnectService,
     TransientTokenService,
     AuthSsoService,
+    TrustedGoogleExchangeService,
+    TrustedGoogleExchangeGuard,
   ],
   exports: [
     AccessTokenService,
