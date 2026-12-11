@@ -285,6 +285,46 @@ describe('TrustedGoogleExchangeService', () => {
       await expect(service.exchange('t', 'the-nonce')).resolves.toBeDefined();
     });
 
+    it('accepts an allow-listed address without a hosted domain, case-insensitively', async () => {
+      mockVerifyIdToken.mockResolvedValue({
+        getPayload: () =>
+          googlePayload({ email: 'Soporte@Gmail.com', hd: undefined }),
+      });
+      const { service } = buildService({
+        TRUSTED_GOOGLE_EXCHANGE_ALLOWED_EMAILS: 'otra@x.com, soporte@gmail.com',
+      });
+
+      await expect(service.exchange('t', 'the-nonce')).resolves.toBeDefined();
+    });
+
+    it.each([
+      [
+        'another consumer address',
+        { email: 'intruso@gmail.com', hd: undefined },
+      ],
+      [
+        'an address that only shares a prefix or suffix',
+        { email: 'xsoporte@gmail.com', hd: undefined },
+      ],
+      [
+        'an allow-listed address whose email is not verified',
+        { email: 'soporte@gmail.com', hd: undefined, email_verified: false },
+      ],
+    ])('rejects %s when an allow-list is set', async (_label, overrides) => {
+      mockVerifyIdToken.mockResolvedValue({
+        getPayload: () => googlePayload(overrides),
+      });
+      const { service, deps } = buildService({
+        TRUSTED_GOOGLE_EXCHANGE_ALLOWED_EMAILS: 'soporte@gmail.com',
+      });
+
+      await expect(service.exchange('t', 'the-nonce')).rejects.toMatchObject({
+        code: 'INVALID_ID_TOKEN',
+        status: 401,
+      });
+      expect(deps.authService.verify).not.toHaveBeenCalled();
+    });
+
     it('rejects an ID token presented twice', async () => {
       const { service, deps } = buildService();
 

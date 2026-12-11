@@ -42,6 +42,7 @@ No `user_session` row and no cookie are created. The endpoint never creates user
 | `TRUSTED_GOOGLE_EXCHANGE_SECRET` | Service secret, 32+ characters |
 | `TRUSTED_GOOGLE_EXCHANGE_AUDIENCES` | Comma-separated Google OAuth client IDs accepted as `aud` |
 | `TRUSTED_GOOGLE_EXCHANGE_HOSTED_DOMAINS` | Comma-separated Google Workspace domains accepted as `hd` |
+| `TRUSTED_GOOGLE_EXCHANGE_ALLOWED_EMAILS` | Optional. Comma-separated exact addresses accepted regardless of `hd` (support accounts outside the customer's Workspace). The user must still exist in the workspace |
 
 All four are `isEnvOnly`: they cannot be set from the admin panel or the database. Enabled with a short secret, no
 audiences, no hosted domains, or with `IS_MULTIWORKSPACE_ENABLED`, every route answers 404.

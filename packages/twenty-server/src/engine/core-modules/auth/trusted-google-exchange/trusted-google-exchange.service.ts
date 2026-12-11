@@ -245,6 +245,11 @@ export class TrustedGoogleExchangeService {
     const hostedDomains = parseTrustedGoogleExchangeList(
       this.twentyConfigService.get('TRUSTED_GOOGLE_EXCHANGE_HOSTED_DOMAINS'),
     );
+    // Exact addresses admitted regardless of hosted domain (support staff
+    // outside the customer's Google Workspace). Empty by default.
+    const allowedEmails = parseTrustedGoogleExchangeList(
+      this.twentyConfigService.get('TRUSTED_GOOGLE_EXCHANGE_ALLOWED_EMAILS'),
+    );
 
     let payload: TokenPayload | undefined;
 
@@ -270,8 +275,11 @@ export class TrustedGoogleExchangeService {
       !isDefined(payload) ||
       !isDefined(payload.email) ||
       payload.email_verified !== true ||
-      !isDefined(payload.hd) ||
-      !hostedDomains.includes(payload.hd.toLowerCase()) ||
+      !(
+        (isDefined(payload.hd) &&
+          hostedDomains.includes(payload.hd.toLowerCase())) ||
+        allowedEmails.includes(payload.email.toLowerCase())
+      ) ||
       !isDefined(payload.nonce) ||
       !timingSafeEqual(presentedNonce, expectedNonce)
     ) {
